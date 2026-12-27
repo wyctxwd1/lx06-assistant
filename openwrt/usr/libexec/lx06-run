@@ -1,0 +1,58 @@
+#!/bin/sh
+set -eu
+umask 077
+export HOME=/etc/lx06 TMPDIR=/var/run/lx06 TZ=CST-8 LX06_DIAGNOSTICS=1 PYTHONUNBUFFERED=1
+unset LX06_HOME LX06_KEYS LX06_PANEL LX06_METRICS
+mkdir -p "$TMPDIR"
+exec 9>"$TMPDIR/lock"
+flock -n 9 || exit 1
+if [ -w /proc/self/oom_score_adj ]; then echo 500 >/proc/self/oom_score_adj || :; fi
+state() { echo "$1" >"$TMPDIR/state"; }
+fail() { state "$1"; exit 1; }
+child=
+stop_voice() {
+    trap '' TERM INT HUP
+    state stopping
+    if [ -n "$child" ];then kill -TERM "$child" 2>/dev/null || :;wait "$child" || :;fi
+    state stopped
+    exit 0
+}
+trap stop_voice TERM INT HUP
+case "$1" in
+    xiaomi) set -- ;;
+    stella|tide) set -- "--$1" ;;
+    *) fail config ;;
+esac
+for key in .ssh/lx06_host .ssh/lx06_host_known_hosts .config/lx06-home/deepseek.key;do
+    [ -s "$HOME/$key" ] || fail keys
+done
+mounted() { awk '$2=="/mnt/usb-services" && $3=="ext4"{ok=1}END{exit !ok}' /proc/mounts; }
+room() { awk '/^MemAvailable:/{ok=$2>=229376}END{exit !ok}' /proc/meminfo; }
+state usb
+i=0
+until mounted;do i=$((i+1)); [ "$i" -le 45 ] || fail usb;sleep 2;done
+room || fail memory
+cd /mnt/usb-services/lx06 || fail missing
+state checking
+[ "$(sha256sum SHA256SUMS |cut -d' ' -f1)" = @LX06_MANIFEST_SHA256@ ] || fail integrity
+sha256sum -c SHA256SUMS >/dev/null 2>&1 || fail integrity
+cd assistant
+tries=0
+while :; do
+    mounted || fail usb
+    room || fail memory
+    state connecting
+    t=$(cut -d. -f1 /proc/uptime)
+    runtime/bin/python voice.py --deepseek-asr "$@" 9>&- </dev/null >/dev/null 2>&1 &
+    child=$!
+    result=0
+    wait "$child" || result=$?
+    child=
+    if [ "$result" -eq 0 ];then state stopped;exit 0;fi
+    now=$(cut -d. -f1 /proc/uptime)
+    if [ "$((now-t))" -gt 300 ];then tries=0;fi
+    tries=$((tries+1))
+    [ "$tries" -lt 4 ] || fail failed
+    state retry
+    sleep "$((tries*5))"
+done

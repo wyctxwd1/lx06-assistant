@@ -1,0 +1,2 @@
+config assistant 'main'
+    option voice 'xiaomi'

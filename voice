@@ -1,0 +1,16 @@
+#!/bin/sh
+set -eu
+umask 077
+base=$(CDPATH= cd -P "$(dirname "$0")" && pwd -P)
+cd "$base/assistant"
+if [ "$#" -gt 1 ] || { [ "${1:-}" != "--deepseek" ] && [ "${1:-}" != "--deepseek-tide" ]; };then
+    printf '%s\n' '这是前台试运行版，未连接音箱。首句由小米识别。检测到的后续话音、待朗读文字和必要上下文会发给 DeepSeek，相关服务单独计费。先阅读说明，确认家中人员知情。' '同意后运行 ./voice --deepseek，使用海星。需要暗潮请用 ./voice --deepseek-tide。'
+    exit 2
+fi
+test -n "${HOME:-}" || { echo '缺少专用 HOME 目录。';exit 1; }
+test -f "$HOME/.ssh/lx06_host" && test -f "$HOME/.ssh/lx06_host_known_hosts" || { echo '缺少专用音箱凭据，未尝试连接。';exit 1; }
+unset LX06_HOME LX06_KEYS LX06_PANEL LX06_METRICS
+export TZ=CST-8 LX06_DIAGNOSTICS=1
+v=--stella
+if [ "$1" = "--deepseek-tide" ];then v=--tide;fi
+exec runtime/bin/python voice.py --deepseek-asr "$v"

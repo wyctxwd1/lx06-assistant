@@ -1,0 +1,135 @@
+#!/bin/sh
+umask 077
+case "$1" in
+ list) echo '{"status":{},"check_key":{},"replace_key":{"key":"s"},"configure":{"voice":"s","boot":"s"},"control":{"action":"s"}}';exit 0;;
+ call) IFS= read -r input || :;;
+ *) exit 1;;
+esac
+init=/etc/init.d/lx06
+dir=/var/run/lx06
+error() { echo '{"ok":false}';exit 0; }
+arg() { printf '%s\n' "$input" | jsonfilter -e "@.$1" 2>/dev/null; }
+keydir=/etc/lx06/.config/lx06-home
+keyfile="$keydir/deepseek.key"
+key_error() { printf '{"ok":false,"reason":"%s"}\n' "$1"; exit 0; }
+key_request() {
+    # Read the secret only through pipes. Do not pass it in argv, env or UCI.
+    if [ "$1" = replace_key ];then
+        key="$(arg key)" || key_error invalid
+    else
+        [ -s "$keyfile" ] && [ ! -L "$keyfile" ] || key_error missing
+        key="$(cat "$keyfile")" || key_error missing
+    fi
+    input=
+    case "$key" in
+        *[!a-zA-Z0-9_-]*|'') key_error invalid;;
+        sk-*) ;;
+        *) key_error invalid;;
+    esac
+    [ "${#key}" -ge 16 ] && [ "${#key}" -le 256 ] || key_error invalid
+    code="$(printf 'Authorization: Bearer %s\n' "$key" |
+        curl -q --silent --proto '=https' --max-time 5 --connect-timeout 3 --header @- \
+            -o /dev/null -w '%{http_code}' https://api.deepseek.com/models 2>/dev/null)" || key_error network
+    case "$code" in
+        200) ;;
+        401|403) key_error denied;;
+        429) key_error limited;;
+        *) key_error provider;;
+    esac
+    if [ "$1" = replace_key ];then
+        [ -d "$keydir" ] && [ ! -L "$keydir" ] && [ ! -L "$keyfile" ] && [ ! -d "$keyfile" ] || key_error storage
+        tmp="$(mktemp "$keydir/.new.XXXXXX")" || key_error storage
+        trap 'rm -f "$tmp"' EXIT
+        trap 'exit 1' INT TERM HUP
+        printf '%s' "$key" >"$tmp" && chmod 600 "$tmp" || key_error storage
+        if [ ! -f "$keyfile" ] || ! cmp -s "$tmp" "$keyfile";then
+            mv -f "$tmp" "$keyfile" || key_error storage
+        fi
+    fi
+    unset key
+    echo '{"ok":true}'
+    exit 0
+}
+running() { ubus call service list '{"name":"lx06"}' | jsonfilter -e '@.lx06.instances.main.running'; }
+enabled() { if "$init" enabled >/dev/null 2>&1;then echo 1;else echo 0;fi; }
+mounted() { awk '$2=="/mnt/usb-services" && $3=="ext4"{ok=1}END{exit !ok}' /proc/mounts; }
+case "$2" in
+ status)
+    . /usr/share/libubox/jshn.sh
+    service="$(ubus call service list '{"name":"lx06"}')" || error
+    active=0
+    current=
+    state="$(cat "$dir/state" 2>/dev/null)"
+    rss=0
+    count=0
+    if [ "$(jsonfilter -s "$service" -e '@.lx06.instances.main.running')" = true ];then
+        active=1
+        current="$(jsonfilter -s "$service" -e '@.lx06.instances.main.command[1]')"
+        [ -n "$state" ] || state=checking
+        if [ "$state" = connecting ];then
+            for f in "$dir"/lx06-session-*/events.jsonl;do
+                [ -s "$f" ] && [ -S "$(dirname "$f")/c" ] || continue
+                # Only count non-content diagnostics of the live watcher.
+                p=$(sed -n 's/.*"pid": *\([0-9]*\), *"event": *"watch_[a-z_]*".*/\1/p' "$f" |tail -1)
+                [ -n "$p" ] && grep -qx "$p" /sys/fs/cgroup/services/lx06/main/cgroup.procs || continue
+                state=ready
+                count="$(grep -c '"event": "watch_ai"' "$f")"
+            done
+        fi
+        for p in $(cat /sys/fs/cgroup/services/lx06/main/cgroup.procs 2>/dev/null);do
+            kb="$(awk '/^VmRSS:/{print $2}' "/proc/$p/status" 2>/dev/null)"
+            [ -z "$kb" ] || rss=$((rss+kb))
+        done
+    else
+        case "$state" in failed|integrity|memory|config|keys|missing|usb) ;; *) state=stopped;;esac
+    fi
+    usb=0
+    if mounted && [ -x /mnt/usb-services/lx06/assistant/runtime/bin/python ];then usb=1;fi
+    avail="$(awk '/^MemAvailable:/{print int($2/1024)}' /proc/meminfo)"
+    voice="$(uci -q get lx06.main.voice)"
+    boot="$(enabled)"
+    json_init
+    json_add_boolean ok 1
+    if [ -s "$keyfile" ] && [ ! -L "$keyfile" ];then json_add_boolean configured 1;else json_add_boolean configured 0;fi
+    json_add_int running "$active"
+    json_add_string state "$state"
+    json_add_int rss "$rss"
+    json_add_int available "$avail"
+    json_add_int count "$count"
+    json_add_int usb "$usb"
+    json_add_int boot "$boot"
+    json_add_string voice "$voice"
+    json_add_string current "$current"
+    json_dump
+    exit 0;;
+ control|configure|check_key|replace_key)
+    exec 8>/var/lock/lx06-panel.lock
+    flock -n 8 || error;;
+ *) error;;
+esac
+case "$2" in
+ check_key|replace_key) key_request "$2";;
+ control)
+    case "$(arg action)" in
+      start)
+        mounted && [ -x /mnt/usb-services/lx06/assistant/runtime/bin/python ] || error
+        awk '/^MemAvailable:/{ok=$2>=229376}END{exit !ok}' /proc/meminfo || error
+        [ "$(running)" != true ] || error
+        "$init" start >/dev/null 2>&1 || error;;
+      stop) "$init" stop >/dev/null 2>&1 || error;;
+      *) error;;
+    esac;;
+ configure)
+    v="$(arg voice)"
+    b="$(arg boot)"
+    case "$v" in xiaomi|stella|tide) ;; *) error;;esac
+    case "$b" in 0|1) ;; *) error;;esac
+    if [ "$(uci -q get lx06.main.voice)" != "$v" ];then
+        uci -q set "lx06.main.voice=$v" && uci -q commit lx06 || error
+    fi
+    if [ "$(enabled)" != "$b" ];then
+        if [ "$b" = 1 ];then "$init" enable || error;else "$init" disable || error;fi
+    fi
+    [ "$(enabled)" = "$b" ] || error;;
+esac
+echo '{"ok":true}'

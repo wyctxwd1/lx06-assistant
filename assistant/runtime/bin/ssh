@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+umask 077
+bin=$(CDPATH= cd -P "$(dirname "$0")" && pwd -P)
+lib="$bin/../../speech-arm64/lib"
+unset LD_PRELOAD LD_LIBRARY_PATH SSH_AUTH_SOCK
+exec "$lib/ld-linux-aarch64.so.1" --library-path "$lib" --argv0 ssh "$bin/ssh.bin" "$@"

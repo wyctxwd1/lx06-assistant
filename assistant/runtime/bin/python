@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+umask 077
+bin=$(CDPATH= cd -P "$(dirname "$0")" && pwd -P)
+lib="$bin/../../speech-arm64/lib"
+unset LD_PRELOAD LD_LIBRARY_PATH PYTHONPATH PYTHONSTARTUP PYTHONINSPECT
+export PYTHONHOME="$bin/.." PYTHONNOUSERSITE=1 PYTHONUTF8=1 PYTHONDONTWRITEBYTECODE=1
+export PATH="$bin:/usr/bin:/bin:/usr/sbin:/sbin"
+exec "$lib/ld-linux-aarch64.so.1" --library-path "$lib" "$bin/python3.11" -B -s -S -X utf8 "$@"

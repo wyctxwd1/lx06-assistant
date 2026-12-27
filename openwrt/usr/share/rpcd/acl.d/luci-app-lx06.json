@@ -1,0 +1,22 @@
+{
+  "luci-app-lx06": {
+    "description": "小爱助手运行状态和服务设置",
+    "read": {
+      "ubus": {
+        "luci.lx06": [
+          "status"
+        ]
+      }
+    },
+    "write": {
+      "ubus": {
+        "luci.lx06": [
+          "configure",
+          "control",
+          "check_key",
+          "replace_key"
+        ]
+      }
+    }
+  }
+}

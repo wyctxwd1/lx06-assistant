@@ -1,0 +1,14 @@
+#!/bin/sh /etc/rc.common
+START=99
+STOP=08
+USE_PROCD=1
+start_service() {
+    local v
+    v="$(uci -q get lx06.main.voice)"
+    case "$v" in xiaomi|stella|tide) ;; *) return 1;; esac
+    procd_open_instance main
+    procd_set_param command /usr/libexec/lx06-run "$v"
+    procd_set_param nice 10
+    procd_set_param term_timeout 25
+    procd_close_instance
+}

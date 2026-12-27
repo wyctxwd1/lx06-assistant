@@ -1,0 +1,15 @@
+{
+  "admin/services/lx06": {
+    "title": "小爱助手",
+    "order": 65,
+    "action": {
+      "type": "view",
+      "path": "lx06"
+    },
+    "depends": {
+      "acl": [
+        "luci-app-lx06"
+      ]
+    }
+  }
+}
